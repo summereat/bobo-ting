@@ -1,0 +1,34 @@
+# Gradle / build output
+.gradle/
+build/
+app/build/
+*.apk
+
+# OS / IDE
+.DS_Store
+.idea/
+*.iml
+.vscode/
+.dbg/
+claude.info
+.claude/
+
+# UI/UX skill caches
+.claude/skills/ui-ux-pro-max/scripts/__pycache__/
+
+# Local environment & signing secrets — NEVER commit
+local.properties
+keystore.properties
+*.keystore
+!/app/debug.keystore
+*.jks
+*.p12
+*.pfx
+
+# Logs & scratch files
+*.log
+build_*.log
+app/bodian-release.keystore
+
+# Third-party JNI build output (sources are tracked, build dirs are not)
+third_party/decoder_flac_jni/build/

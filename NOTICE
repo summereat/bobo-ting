@@ -1,0 +1,42 @@
+啵啵听 (bobo-ting)
+Copyright (c) 2026 咸柠七
+
+This project is a modified derivative work of:
+
+  walkman-tv
+  Copyright (c) SincereXing and contributors
+  https://github.com/SincereXing/walkman-tv
+  Licensed under the Apache License, Version 2.0.
+
+Modifications made in this project include (non-exhaustive):
+  - Bodian Music (波点音乐) account QR sign-in and session management
+  - Bodian member playback URL resolver (Kuwo catalog, HQ/FLAC tiers)
+  - Bundled Media3 FLAC software decoder extension (decoder_flac + libFLAC JNI)
+    for Android 6 TVs without a system FLAC decoder
+  - Player-screen quality picker dialog and instant quality switching
+  - Quality badge logic based on probed audio file headers
+  - Branding, applicationId, enabled-audio settings and donation changes
+
+Third-party components and references:
+
+  AndroidX Media3 decoder_flac
+    Source files under app/src/main/java/androidx/media3/decoder/flac/ are
+    derived from androidx/media (Apache License 2.0).
+    Copyright The Android Open Source Project.
+
+  libFLAC 1.4.3 (xiph/flac)
+    Compiled into app/src/main/jniLibs/armeabi-v7a/libflacJNI.so and included
+    under third_party/decoder_flac_jni/libflac/.
+    Copyright (c) 2000-2009 Josh Coalson, 2011-2023 Xiph.Org Foundation.
+    Licensed under the BSD 3-Clause License; see
+    third_party/decoder_flac_jni/libflac/COPYING.Xiph.
+
+  yoho-bodian (Yohoia/yoho-music-plugin)
+    Protocol reference for Bodian Music sign-in and streaming.
+    No source code was copied; this fork's implementation is independent Kotlin.
+    The upstream repository declares no LICENSE file.
+
+  lx-music (lyswhut/lx-music-mobile)
+    Custom source script protocol reference.
+
+See THIRD_PARTY_NOTICES.md for the full list.

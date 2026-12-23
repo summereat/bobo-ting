@@ -1,0 +1,50 @@
+name: 🐞 报告错误
+description: 报告「啵啵听」的一个问题（App 问题 / 播放问题 / 界面异常等）
+title: "[Bug]: "
+body:
+- type: markdown
+  attributes:
+    value: |
+      感谢反馈！请尽量写清楚**电视型号、Android 版本、App 版本**和**复现步骤**。
+      如涉及具体歌曲/音源，请说明来源（例如：波点会员 / 自定义源脚本）。
+- type: textarea
+  id: what-happened
+  attributes:
+    label: 问题描述
+    description: 发生了什么？你期望发生什么？
+    placeholder: 例如：选了「无损 FLAC」后播放进度在走，但没有声音。
+  validations:
+    required: true
+- type: textarea
+  id: steps
+  attributes:
+    label: 复现步骤
+    description: 怎么一步步触发的？
+    placeholder: |
+      1. 打开 App，进入设置 → 播放音质 → …
+      2. 播放歌曲《…》
+      3. …
+  validations:
+    required: true
+- type: input
+  id: version
+  attributes:
+    label: App 版本
+    placeholder: 例如 1.5.0 (armeabi-v7a)
+  validations:
+    required: true
+- type: input
+  id: device
+  attributes:
+    label: 电视型号 / Android 版本
+    placeholder: 例如 小米电视 4 / Android 6.0.1
+  validations:
+    required: true
+- type: textarea
+  id: logs
+  attributes:
+    label: 日志 / 截图（可选）
+    description: 有的话贴一下 adb logcat、截图或录屏。
+    render: shell
+  validations:
+    required: false
