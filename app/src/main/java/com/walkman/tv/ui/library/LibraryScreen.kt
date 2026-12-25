@@ -55,7 +55,13 @@ import androidx.compose.ui.unit.sp
 import androidx.tv.material3.Icon
 import androidx.tv.material3.Text
 import com.walkman.tv.data.model.Playlist
+import com.walkman.tv.data.model.SourceID
+import com.walkman.tv.playback.imports.PlaylistOrganizer
+import com.walkman.tv.playback.imports.PlaylistSort
 import com.walkman.tv.ui.appContainer
+import com.walkman.tv.ui.components.PlaylistBatchAddDialog
+import com.walkman.tv.ui.components.PlaylistNameDialog
+import com.walkman.tv.ui.components.PlaylistOrganizeDialog
 import com.walkman.tv.ui.components.Artwork
 import com.walkman.tv.ui.components.EmptyHint
 import com.walkman.tv.ui.components.TrackList
@@ -279,9 +285,10 @@ private fun HistoryTab(
 
 /** 列表顶部的一行操作提示：行尾按钮。 */
 @Composable
-private fun ListActionHint() {
+private fun ListActionHint(selecting: Boolean = false, selectedCount: Int = 0) {
     Text(
-        "选中歌曲后按右键可「下载 / 添加到歌单 / 删除」",
+        if (selecting) "多选中，已选 $selectedCount 首。按确认键勾选，返回键退出"
+        else "选中歌曲后按右键可「下载 / 添加到歌单 / 删除」",
         color = AppColors.TextMuted,
         fontSize = 11.sp,
     )
@@ -413,6 +420,24 @@ private fun PlaylistDetailPane(
     val playFocus = remember { FocusRequester() }
     LaunchedEffect(playlist.id) { runCatching { playFocus.requestFocus() } }
     var showBatchDownload by remember { mutableStateOf(false) }
+    var showOrganize by remember(playlist.id) { mutableStateOf(false) }
+    var sort by remember(playlist.id) { mutableStateOf(PlaylistSort.Original) }
+    var singerFilter by remember(playlist.id) { mutableStateOf<String?>(null) }
+    var sourceFilter by remember(playlist.id) { mutableStateOf<SourceID?>(null) }
+    var selecting by remember(playlist.id) { mutableStateOf(false) }
+    var selectedIds by remember(playlist.id) { mutableStateOf(setOf<String>()) }
+    var showCreateFromSelection by remember { mutableStateOf(false) }
+    var showAddSelection by remember { mutableStateOf(false) }
+    val visibleTracks = remember(playlist.tracks, sort, singerFilter, sourceFilter) {
+        PlaylistOrganizer.visible(playlist.tracks, sort, singerFilter, sourceFilter)
+    }
+    val selectedTracks = remember(playlist.tracks, selectedIds, sort) {
+        PlaylistOrganizer.visible(playlist.tracks, sort, null, null).filter { it.id in selectedIds }
+    }
+    BackHandler(enabled = selecting) {
+        selecting = false
+        selectedIds = emptySet()
+    }
     val refreshingIds by com.walkman.tv.playback.imports.SonglistImporter.refreshing.collectAsState()
     val refreshing = playlist.id in refreshingIds
     val appContext = androidx.compose.ui.platform.LocalContext.current.applicationContext
@@ -434,21 +459,29 @@ private fun PlaylistDetailPane(
             Column(modifier = Modifier.weight(1f)) {
                 Text(playlist.name, color = AppColors.TextPrimary, fontSize = 20.sp, fontWeight = FontWeight.Bold)
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("${playlist.tracks.size} 首", color = AppColors.TextMuted, fontSize = 12.sp)
+                    val countText = if (visibleTracks.size == playlist.tracks.size) {
+                        "${playlist.tracks.size} 首"
+                    } else {
+                        "${visibleTracks.size} / ${playlist.tracks.size} 首"
+                    }
+                    Text(countText, color = AppColors.TextMuted, fontSize = 12.sp)
                     if (playlist.tracks.isNotEmpty()) {
                         Spacer(Modifier.width(12.dp))
-                        ListActionHint()
+                        ListActionHint(selecting = selecting, selectedCount = selectedIds.size)
                     }
                 }
                 Spacer(Modifier.padding(top = 6.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
                     TvPill(
                         onClick = {
-                            if (playlist.tracks.isNotEmpty()) {
-                                playList(playlist.tracks, 0); onOpenPlayer()
+                            if (visibleTracks.isNotEmpty()) {
+                                playList(visibleTracks, 0); onOpenPlayer()
                             }
                         },
-                        selected = playlist.tracks.isNotEmpty(),
+                        selected = visibleTracks.isNotEmpty(),
                         focusRequester = playFocus,
                         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 7.dp),
                     ) {
@@ -456,6 +489,62 @@ private fun PlaylistDetailPane(
                             Icon(Icons.Filled.PlayArrow, contentDescription = null, modifier = Modifier.size(14.dp))
                             Spacer(Modifier.width(4.dp))
                             Text("播放全部", fontSize = 12.sp)
+                        }
+                    }
+                    if (playlist.tracks.isNotEmpty()) {
+                        TvPill(
+                            onClick = { showOrganize = true },
+                            selected = sort != PlaylistSort.Original || singerFilter != null || sourceFilter != null,
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 7.dp),
+                        ) {
+                            Text("整理", fontSize = 12.sp)
+                        }
+                    }
+                    if (playlist.tracks.isNotEmpty() && !selecting) {
+                        TvPill(
+                            onClick = { selecting = true },
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 7.dp),
+                        ) {
+                            Text("多选", fontSize = 12.sp)
+                        }
+                    }
+                    if (selecting) {
+                        TvPill(
+                            onClick = {
+                                val visibleIds = visibleTracks.mapTo(HashSet()) { it.id }
+                                selectedIds = if (visibleIds.isNotEmpty() && visibleIds.all { it in selectedIds }) {
+                                    selectedIds - visibleIds
+                                } else {
+                                    selectedIds + visibleIds
+                                }
+                            },
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 7.dp),
+                        ) {
+                            val allVisibleSelected = visibleTracks.isNotEmpty() && visibleTracks.all { it.id in selectedIds }
+                            Text(if (allVisibleSelected) "取消全选" else "全选", fontSize = 12.sp)
+                        }
+                        TvPill(
+                            onClick = { if (selectedIds.isNotEmpty()) showCreateFromSelection = true },
+                            selected = selectedIds.isNotEmpty(),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 7.dp),
+                        ) {
+                            Text("生成歌单", fontSize = 12.sp)
+                        }
+                        TvPill(
+                            onClick = { if (selectedIds.isNotEmpty()) showAddSelection = true },
+                            selected = selectedIds.isNotEmpty(),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 7.dp),
+                        ) {
+                            Text("加入歌单", fontSize = 12.sp)
+                        }
+                        TvPill(
+                            onClick = {
+                                selecting = false
+                                selectedIds = emptySet()
+                            },
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 7.dp),
+                        ) {
+                            Text("退出多选", fontSize = 12.sp)
                         }
                     }
                     if (playlist.tracks.isNotEmpty()) {
@@ -544,10 +633,12 @@ private fun PlaylistDetailPane(
         }
         if (playlist.tracks.isEmpty()) {
             EmptyHint("歌单为空", Modifier.fillMaxSize())
+        } else if (visibleTracks.isEmpty()) {
+            EmptyHint("没有符合筛选的歌曲", Modifier.fillMaxSize())
         } else {
             val nowId = appContainer.playbackController.state.collectAsState().value.currentTrack?.id
             TrackList(
-                playlist.tracks,
+                visibleTracks,
                 modifier = Modifier
                     .fillMaxWidth()
                     .fillMaxHeight()
@@ -563,8 +654,13 @@ private fun PlaylistDetailPane(
                     }
                 },
                 removeLabel = "从歌单移除",
+                selecting = selecting,
+                selectedIds = selectedIds,
+                onToggleSelect = { track ->
+                    selectedIds = if (track.id in selectedIds) selectedIds - track.id else selectedIds + track.id
+                },
             ) { idx ->
-                playList(playlist.tracks, idx); onOpenPlayer()
+                playList(visibleTracks, idx); onOpenPlayer()
             }
         }
     }
@@ -574,6 +670,74 @@ private fun PlaylistDetailPane(
             playlistName = playlist.name,
             tracks = playlist.tracks,
             onDismiss = { showBatchDownload = false },
+        )
+    }
+    if (showOrganize) {
+        PlaylistOrganizeDialog(
+            tracks = playlist.tracks,
+            sort = sort,
+            singer = singerFilter,
+            source = sourceFilter,
+            onSort = { sort = it },
+            onSinger = { singerFilter = it },
+            onSource = { sourceFilter = it },
+            onStartSelect = { selecting = true },
+            onDismiss = { showOrganize = false },
+        )
+    }
+    if (showCreateFromSelection) {
+        val defaultName = buildString {
+            append(playlist.name)
+            singerFilter?.let { append(" · ").append(it) }
+            sourceFilter?.let { append(" · ").append(it.displayName) }
+            if (singerFilter == null && sourceFilter == null) append(" · 精选")
+        }.take(24)
+        PlaylistNameDialog(
+            initial = defaultName,
+            title = "生成新歌单",
+            onDismiss = { showCreateFromSelection = false },
+            onConfirm = { name ->
+                val tracks = selectedTracks
+                showCreateFromSelection = false
+                scope.launch {
+                    val created = appContainer.libraryStore.createList(name)
+                    appContainer.libraryStore.addAllToList(created.id, tracks)
+                    selecting = false
+                    selectedIds = emptySet()
+                    android.widget.Toast.makeText(
+                        appContext,
+                        "已生成「$name」，共 ${tracks.size} 首",
+                        android.widget.Toast.LENGTH_SHORT,
+                    ).show()
+                }
+            },
+        )
+    }
+    if (showAddSelection) {
+        PlaylistBatchAddDialog(
+            selectedCount = selectedTracks.size,
+            excludeListId = playlist.id,
+            onDismiss = { showAddSelection = false },
+            onPick = { target ->
+                val tracks = selectedTracks
+                showAddSelection = false
+                scope.launch {
+                    val before = target.tracks.mapTo(HashSet()) { it.id }
+                    val added = tracks.count { it.id !in before }
+                    if (target.id == Playlist.LOVE) {
+                        tracks.filter { it.id !in before }.forEach { appContainer.libraryStore.toggleFavorite(it) }
+                    } else {
+                        appContainer.libraryStore.addAllToList(target.id, tracks)
+                    }
+                    selecting = false
+                    selectedIds = emptySet()
+                    android.widget.Toast.makeText(
+                        appContext,
+                        "已加入「${target.name}」$added 首",
+                        android.widget.Toast.LENGTH_SHORT,
+                    ).show()
+                }
+            },
         )
     }
 }

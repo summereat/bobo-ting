@@ -36,11 +36,15 @@ fun TvKeypad(
     onConfirm: () -> Unit,
     confirmLabel: String = "完成",
     modifier: Modifier = Modifier,
+    autoFocus: Boolean = true,
+    focusTick: Int = 0,
 ) {
     val letterRows = listOf("ABCDEF", "GHIJKL", "MNOPQR", "STUVWX", "YZ")
     val digitRows = listOf("012345", "6789")
     val firstKey = remember { FocusRequester() }
-    LaunchedEffect(Unit) { runCatching { firstKey.requestFocus() } }
+    LaunchedEffect(autoFocus, focusTick) {
+        if (autoFocus || focusTick > 0) runCatching { firstKey.requestFocus() }
+    }
 
     Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(6.dp)) {
         letterRows.forEachIndexed { rowIdx, row ->

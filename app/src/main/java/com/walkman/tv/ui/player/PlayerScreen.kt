@@ -85,8 +85,13 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 
+@OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
 @Composable
-fun PlayerScreen(onClose: () -> Unit, modifier: Modifier = Modifier) {
+fun PlayerScreen(
+  onClose: () -> Unit,
+  onSearchSinger: (String) -> Unit = {},
+  modifier: Modifier = Modifier,
+) {
   val controller = appContainer.playbackController
   val state by controller.state.collectAsState()
   val lyrics by controller.lyrics.collectAsState()
@@ -98,6 +103,8 @@ fun PlayerScreen(onClose: () -> Unit, modifier: Modifier = Modifier) {
   var showMvQueue by remember { mutableStateOf(false) }
   val playFocus = remember { FocusRequester() }
   val progressFocus = remember { FocusRequester() }
+  val singerFocus = remember { FocusRequester() }
+  var singerFocused by remember { mutableStateOf(false) }
 
   val track = state.currentTrack
 
@@ -123,12 +130,12 @@ fun PlayerScreen(onClose: () -> Unit, modifier: Modifier = Modifier) {
   var controlsVisible by remember { mutableStateOf(true) }
   var idleTick by remember { mutableStateOf(0) }
   val autoHideActive = settings.autoHidePlayerControls && wantsFocus
-  LaunchedEffect(autoHideActive, controlsVisible, idleTick) {
+  LaunchedEffect(autoHideActive, controlsVisible, idleTick, singerFocused) {
     if (!autoHideActive) {
       controlsVisible = true
       return@LaunchedEffect
     }
-    if (controlsVisible) {
+    if (controlsVisible && !singerFocused) {
       delay(AUTO_HIDE_MS)
       controlsVisible = false
     }
@@ -237,6 +244,28 @@ fun PlayerScreen(onClose: () -> Unit, modifier: Modifier = Modifier) {
           )
         }
         Spacer(Modifier.height(10.dp))
+        // MV 清晰度切换：有多档时显示一排可聚焦的档位，选中的高亮。切换保持进度。
+        if (state.mvQualities.size > 1) {
+          Row(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            Text("清晰度", color = AppColors.TextMuted, fontSize = 12.sp)
+            state.mvQualities.forEachIndexed { qi, q ->
+              TvPill(
+                onClick = {
+                  controller.switchMvQuality(qi)
+                  mvOverlayTick++
+                },
+                selected = qi == state.mvQualityIndex,
+                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 10.dp, vertical = 5.dp),
+              ) {
+                Text(mvQualityLabel(q.type), fontSize = 12.sp)
+              }
+            }
+          }
+          Spacer(Modifier.height(8.dp))
+        }
         ProgressBar(
           state.positionMs,
           state.durationMs,
@@ -281,13 +310,42 @@ fun PlayerScreen(onClose: () -> Unit, modifier: Modifier = Modifier) {
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
           )
-          Text(
-            track.singer,
-            color = AppColors.TextSecondary,
-            fontSize = 13.sp,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-          )
+          val singerName = track.singer.trim()
+          if (singerName.isEmpty()) {
+            Text(
+              track.singer,
+              color = AppColors.TextSecondary,
+              fontSize = 13.sp,
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis,
+            )
+          } else {
+            TvFocusable(
+              onClick = { onSearchSinger(singerName) },
+              modifier = Modifier
+                .padding(top = 2.dp)
+                .focusRequester(singerFocus)
+                .focusProperties {
+                  up = FocusRequester.Cancel
+                  left = FocusRequester.Cancel
+                  right = FocusRequester.Cancel
+                  down = progressFocus
+                }
+                .onFocusChanged { singerFocused = it.isFocused },
+              shape = RoundedCornerShape(8.dp),
+              container = Color.Transparent,
+              focusedContainer = AppColors.CardElevated,
+            ) {
+              Text(
+                singerName,
+                color = AppColors.TextSecondary,
+                fontSize = 13.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+              )
+            }
+          }
           // 播放调试信息（设置里开启）：获取地址 / 失败自动跳过 / 换源降级，排查音源问题用。
           val status = state.error ?: (if (state.resolving) "正在获取播放地址…" else state.warning)
           if (settings.showDebugInfo && status != null) {
@@ -342,6 +400,7 @@ fun PlayerScreen(onClose: () -> Unit, modifier: Modifier = Modifier) {
             onSeek = { controller.seekTo(it) },
             focusRequester = progressFocus,
             downFocusRequester = playFocus,
+            upFocusRequester = if (track.singer.isNotBlank()) singerFocus else null,
           )
           Spacer(Modifier.height(14.dp))
           TransportBar(
@@ -373,9 +432,8 @@ fun PlayerScreen(onClose: () -> Unit, modifier: Modifier = Modifier) {
               android.widget.Toast.makeText(context, "正在获取 MV…", android.widget.Toast.LENGTH_SHORT).show()
               scope.launch {
                 val info = runCatching { appContainer.mvResolver.getMvUrl(track) }.getOrNull()
-                val url = info?.bestUrl()
-                if (url != null) {
-                  controller.playMvUrl(url)
+                if (info?.bestUrl() != null) {
+                  controller.playMv(info)
                 } else {
                   android.widget.Toast.makeText(context, "暂无可用 MV", android.widget.Toast.LENGTH_SHORT).show()
                 }
@@ -847,6 +905,7 @@ private fun ProgressBar(
   onSeek: (Long) -> Unit,
   focusRequester: FocusRequester,
   downFocusRequester: FocusRequester? = null,
+  upFocusRequester: FocusRequester? = null,
 ) {
   var focused by remember { mutableStateOf(false) }
   var scrubDir by remember { mutableStateOf(0) }
@@ -887,11 +946,10 @@ private fun ProgressBar(
   Column(
     modifier = Modifier
       .fillMaxWidth()
-      // 播放页是盖在主界面上的浮层，进度条上方没有可聚焦控件；不拦住的话再按上键焦点会
-      // 穿到被盖住的顶部导航，之后怎么按都回不来。
+      // 播放页是盖在主界面上的浮层。上键交给歌手名；没有歌手时拦住，避免焦点穿到被盖住的顶部导航。
       .focusRequester(focusRequester)
       .focusProperties {
-        up = FocusRequester.Cancel
+        up = upFocusRequester ?: FocusRequester.Cancel
         down = downFocusRequester ?: FocusRequester.Cancel
         // 左右键本来就被拖动进度消费；时长还没拿到时不消费，也别让焦点按位置跑出去。
         left = FocusRequester.Cancel
@@ -1150,6 +1208,24 @@ private fun QueueRow(
 }
 
 // ============== Cover backdrop =================================================================
+
+/** MV 档位标签：数字（网易云 1080/720…）→ “1080P”；酷狗档位名 → 中文；其余原样。 */
+private fun mvQualityLabel(type: String): String = when (type.lowercase()) {
+  "uhd" -> "4K"
+  "rq" -> "蓝光"
+  "sq" -> "超清"
+  "hd" -> "高清"
+  "sd" -> "标清"
+  "lq" -> "流畅"
+  else -> {
+    val n = type.toIntOrNull()
+    when {
+      n == null -> type.uppercase()
+      n >= 144 -> "${n}P"
+      else -> "画质$n"
+    }
+  }
+}
 
 @Composable
 private fun CoverBackdrop(picURL: String?) {

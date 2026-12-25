@@ -51,6 +51,7 @@ import com.walkman.tv.playback.update.UpdateState
 fun RootScreen(modifier: Modifier = Modifier) {
     var section by remember { mutableStateOf(NavSection.Recommend) }
     var showPlayer by remember { mutableStateOf(false) }
+    var pendingSearch by remember { mutableStateOf<String?>(null) }
     var showExitDialog by remember { mutableStateOf(false) }
     val recommendFocus = remember { FocusRequester() }
     val context = LocalContext.current
@@ -110,7 +111,11 @@ fun RootScreen(modifier: Modifier = Modifier) {
                 val openPlayer = { showPlayer = true }
                 when (section) {
                     NavSection.Recommend -> RecommendScreen(onNavigate = { section = it }, onOpenPlayer = openPlayer)
-                    NavSection.Search -> SearchScreen(onOpenPlayer = openPlayer)
+                    NavSection.Search -> SearchScreen(
+                        onOpenPlayer = openPlayer,
+                        initialQuery = pendingSearch,
+                        onInitialQueryConsumed = { pendingSearch = null },
+                    )
                     NavSection.Leaderboard -> LeaderboardScreen(onOpenPlayer = openPlayer)
                     NavSection.Songlist -> SonglistScreen(onOpenPlayer = openPlayer)
                     NavSection.Library -> LibraryScreen(onOpenPlayer = openPlayer)
@@ -122,6 +127,11 @@ fun RootScreen(modifier: Modifier = Modifier) {
         if (showPlayer) {
             PlayerScreen(
                 onClose = { showPlayer = false },
+                onSearchSinger = { singer ->
+                    pendingSearch = singer
+                    section = NavSection.Search
+                    showPlayer = false
+                },
                 modifier = Modifier.fillMaxSize().background(AppColors.BgDeep),
             )
         }

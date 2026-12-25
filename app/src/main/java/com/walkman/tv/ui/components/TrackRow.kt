@@ -55,7 +55,9 @@ import androidx.tv.material3.Text
 import com.walkman.tv.data.model.Track
 import com.walkman.tv.ui.theme.AppColors
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
+import androidx.compose.runtime.snapshotFlow
 
 /** One focusable track row: index, cover, name/singer, quality badge + source chip.
  *  [downloaded] shows a small green ✓ download icon — opt-in, only set by 我的列表.
@@ -72,6 +74,8 @@ fun TrackRow(
     onAddToPlaylist: (() -> Unit)? = null,
     onRemove: (() -> Unit)? = null,
     removeLabel: String = "删除",
+    /** Null when the row is not in multi-select mode. */
+    selected: Boolean? = null,
     onClick: () -> Unit,
 ) {
     Row(
@@ -85,10 +89,11 @@ fun TrackRow(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Box(modifier = Modifier.width(28.dp), contentAlignment = Alignment.Center) {
-                    if (nowPlaying) {
-                        MiniWaveform(modifier = Modifier.size(width = 22.dp, height = 18.dp))
-                    } else {
-                        Text(
+                    when {
+                        selected == true -> Text("✓", color = AppColors.AccentGreen, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                        selected == false -> Text("○", color = AppColors.TextMuted, fontSize = 14.sp)
+                        nowPlaying -> MiniWaveform(modifier = Modifier.size(width = 22.dp, height = 18.dp))
+                        else -> Text(
                             "${index + 1}",
                             color = AppColors.TextMuted,
                             fontSize = 13.sp,
@@ -241,10 +246,15 @@ fun TrackList(
     nowPlayingId: String? = null,
     contentPadding: PaddingValues = PaddingValues(vertical = 8.dp),
     initialFocus: Boolean = false,
+    onInitialFocus: (() -> Unit)? = null,
     showDownloadedBadge: Boolean = false,
     /** Non-null ⇒ every row gets a delete button (从歌单移除 / 删除播放历史 …). */
     onRemove: ((Track) -> Unit)? = null,
     removeLabel: String = "删除",
+    selecting: Boolean = false,
+    selectedIds: Set<String> = emptySet(),
+    onToggleSelect: ((Track) -> Unit)? = null,
+    onReachEnd: (() -> Unit)? = null,
     onPlay: (index: Int) -> Unit,
 ) {
     // Collect once here (shared StateFlows) and derive the set of tracks that are downloaded AND
@@ -283,11 +293,27 @@ fun TrackList(
         }
     }
 
+    if (onReachEnd != null) {
+        LaunchedEffect(listState, tracks.size) {
+            snapshotFlow { listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1 }
+                .distinctUntilChanged()
+                .collect { idx ->
+                    if (tracks.isNotEmpty() && idx >= tracks.lastIndex - 2) onReachEnd()
+                }
+        }
+    }
+
     if (initialFocus) {
         LaunchedEffect(tracks.firstOrNull()?.id) {
-            // Wait for item 0 to compose before requesting focus.
-            delay(80)
-            runCatching { firstFocus.requestFocus() }
+            // Wait for item 0 to compose before requesting focus. Retry because the row may
+            // not be attached on the first frame after a search result list appears.
+            repeat(8) {
+                delay(if (it == 0) 80 else 50)
+                if (runCatching { firstFocus.requestFocus() }.isSuccess) {
+                    onInitialFocus?.invoke()
+                    return@LaunchedEffect
+                }
+            }
         }
     }
 
@@ -337,13 +363,18 @@ fun TrackList(
                 modifier = rowModifier,
                 nowPlaying = track.id == nowPlayingId,
                 downloaded = showDownloadedBadge && track.id in completedIds,
-                onDownload = if (track.canDownload && track.id !in completedIds) ({ downloadTrack = track }) else null,
-                onAddToPlaylist = { pickerTrack = track },
-                onRemove = onRemove?.let { remove -> { remove(track) } },
+                onDownload = if (!selecting && track.canDownload && track.id !in completedIds) ({ downloadTrack = track }) else null,
+                onAddToPlaylist = if (selecting) null else ({ pickerTrack = track }),
+                onRemove = if (selecting) null else onRemove?.let { remove -> { remove(track) } },
                 removeLabel = removeLabel,
+                selected = if (selecting) track.id in selectedIds else null,
                 onClick = {
-                    lastClickedIndex = index
-                    onPlay(index)
+                    if (selecting) {
+                        onToggleSelect?.invoke(track)
+                    } else {
+                        lastClickedIndex = index
+                        onPlay(index)
+                    }
                 },
             )
         }

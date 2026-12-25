@@ -290,6 +290,7 @@ private class QQSearch(private val http: CatalogHttp) : SongCatalog {
     override val source = SourceID.TX
 
     override suspend fun search(keyword: String, page: Int): List<Track> {
+        // 轻量接口 DoSearchForQQMusicLite 会返回 2001。桌面搜索接口能按页返回歌曲。
         val param = JSONObject()
             .put("query", keyword).put("num_per_page", 30).put("page_num", page)
             .put("search_type", 0).put("grp", 0).put("nqc_flag", 0)
@@ -297,13 +298,15 @@ private class QQSearch(private val http: CatalogHttp) : SongCatalog {
             "req",
             JSONObject()
                 .put("module", "music.search.SearchCgiService")
-                .put("method", "DoSearchForQQMusicLite")
+                .put("method", "DoSearchForQQMusicDesktop")
                 .put("param", param),
         )
         val headers = mapOf("Referer" to "https://y.qq.com/")
         val text = http.postJson("https://u.y.qq.com/cgi-bin/musicu.fcg", req.toString(), headers)
-        val songs = JSONObject(text).optJSONObject("req")?.optJSONObject("data")
-            ?.optJSONObject("body")?.optJSONArray("item_song") ?: return emptyList()
+        val root = JSONObject(text).optJSONObject("req") ?: return emptyList()
+        if (root.optInt("code") != 0) return emptyList()
+        val songs = root.optJSONObject("data")?.optJSONObject("body")
+            ?.optJSONObject("song")?.optJSONArray("list") ?: return emptyList()
         return (0 until songs.length()).mapNotNull { build(songs.optJSONObject(it)) }
     }
 

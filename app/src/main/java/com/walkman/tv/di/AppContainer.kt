@@ -61,6 +61,7 @@ class AppContainer(val appContext: Context) {
     val hotSearch by lazy { com.walkman.tv.source.catalog.HotSearch(catalogHttp) }
     val boards by lazy { Boards(catalogHttp) }
     val songlists by lazy { Songlists(catalogHttp) }
+    val typedSearch by lazy { com.walkman.tv.source.catalog.TypedSearch(catalogHttp, catalogs, songlists) }
     /** Backs the recommend (discover) right column — heroes / recommendations / boards. */
     val homeStore by lazy { com.walkman.tv.ui.recommend.HomeStore(songlists, boards) }
     val mvResolver by lazy { MvResolver(catalogHttp) }

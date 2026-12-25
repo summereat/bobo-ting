@@ -323,6 +323,41 @@ private class QQSonglist(private val http: CatalogHttp) : SonglistService {
         }
     }
 
+    override suspend fun search(keyword: String, page: Int): List<SonglistInfo> {
+        val param = JSONObject()
+            .put("query", keyword).put("num_per_page", 30).put("page_num", page)
+            .put("search_type", 3).put("grp", 0).put("nqc_flag", 0)
+        val req = JSONObject().put(
+            "req",
+            JSONObject()
+                .put("module", "music.search.SearchCgiService")
+                .put("method", "DoSearchForQQMusicDesktop")
+                .put("param", param),
+        )
+        val headers = mapOf("Referer" to "https://y.qq.com/")
+        val text = runCatching { http.postJson("https://u.y.qq.com/cgi-bin/musicu.fcg", req.toString(), headers) }.getOrNull()
+            ?: return emptyList()
+        val root = runCatching { JSONObject(text).optJSONObject("req") }.getOrNull() ?: return emptyList()
+        if (root.optInt("code") != 0) return emptyList()
+        val list = root.optJSONObject("data")?.optJSONObject("body")
+            ?.optJSONObject("songlist")?.optJSONArray("list") ?: return emptyList()
+        return (0 until list.length()).mapNotNull { i ->
+            val d = list.optJSONObject(i) ?: return@mapNotNull null
+            val id = d.opt("dissid")?.toString()?.ifEmpty { null } ?: return@mapNotNull null
+            val creator = d.optJSONObject("creator")
+            SonglistInfo(
+                id = id,
+                source = SourceID.TX,
+                name = d.optString("dissname", "未知歌单").decodeHtmlEntities(),
+                author = (creator?.optString("name") ?: "").decodeHtmlEntities(),
+                picURL = d.optString("imgurl").ifEmpty { null },
+                trackCount = d.optInt("song_count").takeIf { it > 0 },
+                playCount = d.optString("listennum").toLongOrNull()?.let { formatPlayCount(it) }
+                    ?: d.optLong("listennum").takeIf { it > 0 }?.let { formatPlayCount(it) },
+            )
+        }
+    }
+
     private fun buildInfo(d: JSONObject?): SonglistInfo? {
         d ?: return null
         val id = d.opt("tid")?.toString() ?: return null

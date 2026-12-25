@@ -17,8 +17,13 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.itemsIndexed as gridItemsIndexed
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -31,12 +36,19 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.tv.material3.Text
 import androidx.tv.material3.Icon
+import com.walkman.tv.data.model.SearchAlbum
+import com.walkman.tv.data.model.SearchArtist
+import com.walkman.tv.data.model.SearchKind
+import com.walkman.tv.data.model.SearchMv
+import com.walkman.tv.data.model.SearchUser
 import com.walkman.tv.data.model.SonglistInfo
 import com.walkman.tv.data.model.SourceID
 import com.walkman.tv.data.model.Track
@@ -50,67 +62,247 @@ import com.walkman.tv.ui.components.TrackList
 import com.walkman.tv.ui.components.TvPill
 import com.walkman.tv.ui.playList
 import com.walkman.tv.ui.theme.AppColors
-import kotlinx.coroutines.async
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 
 @Composable
-fun SearchScreen(onOpenPlayer: () -> Unit, modifier: Modifier = Modifier) {
+fun SearchScreen(
+    onOpenPlayer: () -> Unit,
+    modifier: Modifier = Modifier,
+    initialQuery: String? = null,
+    onInitialQueryConsumed: () -> Unit = {},
+) {
     val scope = rememberCoroutineScope()
     var query by remember { mutableStateOf("") }
-    var filter by remember { mutableStateOf<SourceID?>(null) }
+    var filter by remember { mutableStateOf<SourceID?>(SourceID.KW) }
+    var kind by remember { mutableStateOf(SearchKind.Song) }
+    var skipFilterSearch by remember { mutableStateOf(false) }
     var tracks by remember { mutableStateOf<List<Track>>(emptyList()) }
     var songlists by remember { mutableStateOf<List<SonglistInfo>>(emptyList()) }
+    var albums by remember { mutableStateOf<List<SearchAlbum>>(emptyList()) }
+    var artists by remember { mutableStateOf<List<SearchArtist>>(emptyList()) }
+    var mvs by remember { mutableStateOf<List<SearchMv>>(emptyList()) }
+    var users by remember { mutableStateOf<List<SearchUser>>(emptyList()) }
+    var resultTotal by remember { mutableIntStateOf(0) }
+    var resultPage by remember { mutableIntStateOf(1) }
+    var hasMore by remember { mutableStateOf(false) }
+    var loadingMore by remember { mutableStateOf(false) }
+    var searchGen by remember { mutableIntStateOf(0) }
     var loading by remember { mutableStateOf(false) }
     var searched by remember { mutableStateOf(false) }
+    var detailTitle by remember { mutableStateOf<String?>(null) }
+    var detailSubtitle by remember { mutableStateOf<String?>(null) }
+    var detailTracks by remember { mutableStateOf<List<Track>?>(null) }
+    var detailLists by remember { mutableStateOf<List<SonglistInfo>?>(null) }
+    var opening by remember { mutableStateOf(false) }
+    val context = LocalContext.current
     var showQr by remember { mutableStateOf(false) }
     var hotColumns by remember { mutableStateOf<List<com.walkman.tv.source.catalog.HotSearchColumn>>(emptyList()) }
+    // 播放页点歌手名进来时，结果出来后把焦点放到歌曲列表第一条，避免停在键盘 A 上。
+    var focusFirstResult by remember { mutableStateOf(false) }
+    val keypadAutoFocus = remember { initialQuery.isNullOrBlank() }
+    var keypadFocusTick by remember { mutableStateOf(0) }
 
     // Load hot-search words once when the screen first appears (before any search).
     LaunchedEffect(Unit) {
         hotColumns = runCatching { appContainer.hotSearch.fetchAll() }.getOrDefault(emptyList())
     }
 
-    fun runSearch() {
-        if (query.isBlank()) return
+    fun clearResults() {
+        tracks = emptyList()
+        songlists = emptyList()
+        albums = emptyList()
+        artists = emptyList()
+        mvs = emptyList()
+        users = emptyList()
+        resultTotal = 0
+        resultPage = 1
+        hasMore = false
+    }
+
+    fun runSearch(keyword: String = query, source: SourceID? = filter, searchKind: SearchKind = kind) {
+        val q = keyword.trim()
+        if (q.isBlank()) return
+        if (query != q) query = q
+        val gen = searchGen + 1
+        searchGen = gen
         scope.launch {
             loading = true
             searched = true
-            val f = filter
-            val q = query
+            clearResults()
             // Record into history before kicking off the request so it shows up on the next
             // empty-query render even if the result list ends up empty.
             appContainer.searchHistoryStore.record(q)
-            val pair = runCatching {
-                coroutineScope {
-                    val tracksJob = async {
-                        if (f == null) appContainer.catalogs.searchAll(q)
-                        else appContainer.catalogs.search(f, q)
+            val search = appContainer.typedSearch
+            fun applyMeta(total: Int, more: Boolean) {
+                if (gen != searchGen) return
+                resultTotal = total
+                resultPage = 1
+                hasMore = more
+            }
+            runCatching {
+                when (searchKind) {
+                    SearchKind.Song -> search.songs(source, q, 1).also {
+                        if (gen == searchGen) tracks = it.items
+                        applyMeta(it.total, it.hasMore)
                     }
-                    val songlistsJob = async {
-                        if (f == null) appContainer.songlists.searchAll(q)
-                        else appContainer.songlists.serviceFor(f)?.search(q, 1) ?: emptyList()
+                    SearchKind.Lyric -> search.lyrics(source, q, 1).also {
+                        if (gen == searchGen) tracks = it.items
+                        applyMeta(it.total, it.hasMore)
                     }
-                    tracksJob.await() to songlistsJob.await()
+                    SearchKind.Playlist -> search.playlists(source, q, 1).also {
+                        if (gen == searchGen) songlists = it.items
+                        applyMeta(it.total, it.hasMore)
+                    }
+                    SearchKind.Album -> search.albums(source, q, 1).also {
+                        if (gen == searchGen) albums = it.items
+                        applyMeta(it.total, it.hasMore)
+                    }
+                    SearchKind.Artist -> search.artists(source, q, 1).also {
+                        if (gen == searchGen) artists = it.items
+                        applyMeta(it.total, it.hasMore)
+                    }
+                    SearchKind.Mv -> search.mvs(source, q, 1).also {
+                        if (gen == searchGen) mvs = it.items
+                        applyMeta(it.total, it.hasMore)
+                    }
+                    SearchKind.User -> search.users(source, q, 1).also {
+                        if (gen == searchGen) users = it.items
+                        applyMeta(it.total, it.hasMore)
+                    }
                 }
-            }.getOrDefault(emptyList<Track>() to emptyList<SonglistInfo>())
-            tracks = pair.first
-            songlists = pair.second
-            loading = false
+            }.onFailure {
+                if (gen == searchGen) clearResults()
+            }
+            if (gen == searchGen) loading = false
         }
     }
 
-    // Re-run search when the platform filter changes (only after the first manual search).
-    LaunchedEffect(filter) {
+    fun loadMore() {
+        if (!hasMore || loading || loadingMore || !searched) return
+        val q = query.trim()
+        if (q.isBlank()) return
+        val gen = searchGen
+        val next = resultPage + 1
+        val source = filter
+        val searchKind = kind
+        loadingMore = true
+        scope.launch {
+            val search = appContainer.typedSearch
+            fun applyMore(more: Boolean, total: Int, added: Int) {
+                if (gen != searchGen) return
+                hasMore = more && added > 0
+                if (total > resultTotal) resultTotal = total
+            }
+            runCatching {
+                when (searchKind) {
+                    SearchKind.Song -> search.songs(source, q, next).also { slice ->
+                        if (gen == searchGen) {
+                            val seen = tracks.map { it.id }.toHashSet()
+                            val extra = slice.items.filter { seen.add(it.id) }
+                            tracks = tracks + extra
+                            applyMore(slice.hasMore, slice.total, extra.size)
+                        }
+                    }
+                    SearchKind.Lyric -> search.lyrics(source, q, next).also { slice ->
+                        if (gen == searchGen) {
+                            val seen = tracks.map { it.id }.toHashSet()
+                            val extra = slice.items.filter { seen.add(it.id) }
+                            tracks = tracks + extra
+                            applyMore(slice.hasMore, slice.total, extra.size)
+                        }
+                    }
+                    SearchKind.Playlist -> search.playlists(source, q, next).also { slice ->
+                        if (gen == searchGen) {
+                            val seen = songlists.map { it.source.key + it.id }.toHashSet()
+                            val extra = slice.items.filter { seen.add(it.source.key + it.id) }
+                            songlists = songlists + extra
+                            applyMore(slice.hasMore, slice.total, extra.size)
+                        }
+                    }
+                    SearchKind.Album -> search.albums(source, q, next).also { slice ->
+                        if (gen == searchGen) {
+                            val seen = albums.map { it.source.key + it.id }.toHashSet()
+                            val extra = slice.items.filter { seen.add(it.source.key + it.id) }
+                            albums = albums + extra
+                            applyMore(slice.hasMore, slice.total, extra.size)
+                        }
+                    }
+                    SearchKind.Artist -> search.artists(source, q, next).also { slice ->
+                        if (gen == searchGen) {
+                            val seen = artists.map { it.source.key + it.id }.toHashSet()
+                            val extra = slice.items.filter { seen.add(it.source.key + it.id) }
+                            artists = artists + extra
+                            applyMore(slice.hasMore, slice.total, extra.size)
+                        }
+                    }
+                    SearchKind.Mv -> search.mvs(source, q, next).also { slice ->
+                        if (gen == searchGen) {
+                            val seen = mvs.map { it.source.key + it.id }.toHashSet()
+                            val extra = slice.items.filter { seen.add(it.source.key + it.id) }
+                            mvs = mvs + extra
+                            applyMore(slice.hasMore, slice.total, extra.size)
+                        }
+                    }
+                    SearchKind.User -> search.users(source, q, next).also { slice ->
+                        if (gen == searchGen) {
+                            val seen = users.map { it.source.key + it.id }.toHashSet()
+                            val extra = slice.items.filter { seen.add(it.source.key + it.id) }
+                            users = users + extra
+                            applyMore(slice.hasMore, slice.total, extra.size)
+                        }
+                    }
+                }
+            }.onSuccess {
+                if (gen != searchGen) return@onSuccess
+                resultPage = next
+            }
+            if (gen == searchGen) loadingMore = false
+        }
+    }
+
+    fun openSonglist(info: SonglistInfo) {
+        scope.launch {
+            opening = true
+            val svc = appContainer.songlists.serviceFor(info.source)
+            val detail = runCatching { svc?.fetchDetail(info) }.getOrNull()
+            val ts = detail?.tracks.orEmpty()
+            opening = false
+            if (ts.isNotEmpty()) {
+                playList(ts, 0)
+                onOpenPlayer()
+            } else {
+                android.widget.Toast.makeText(context, "这个歌单暂时打不开", android.widget.Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    // Re-run search when the platform or result type changes (only after the first search).
+    LaunchedEffect(filter, kind) {
+        if (skipFilterSearch) {
+            skipFilterSearch = false
+            return@LaunchedEffect
+        }
         if (searched) runSearch()
     }
 
     // Phone-to-TV: incoming search keywords from the QR-served form.
     LaunchedEffect(Unit) {
         appContainer.events.qrSearchKeyword.collect { k ->
-            query = k
             showQr = false
-            runSearch()
+            runSearch(k)
+        }
+    }
+
+    // 播放页点歌手名：带着歌手名进入搜索页并立刻出结果。
+    LaunchedEffect(initialQuery) {
+        val q = initialQuery?.trim().orEmpty()
+        if (q.isNotEmpty()) {
+            focusFirstResult = true
+            if (filter != SourceID.KW || kind != SearchKind.Song) skipFilterSearch = true
+            kind = SearchKind.Song
+            filter = SourceID.KW
+            runSearch(q, SourceID.KW, SearchKind.Song)
+            onInitialQueryConsumed()
         }
     }
 
@@ -135,19 +327,40 @@ fun SearchScreen(onOpenPlayer: () -> Unit, modifier: Modifier = Modifier) {
                 onClear = { query = "" },
                 onConfirm = { runSearch() },
                 confirmLabel = "搜索",
+                // 歌手名跳转时先别抢焦点，等结果出来再落到歌曲列表。
+                autoFocus = keypadAutoFocus,
+                focusTick = keypadFocusTick,
             )
         }
 
         // RIGHT: platform chips + results
         Column(modifier = Modifier.weight(1f).fillMaxHeight()) {
             PlatformChipRow(filter, onSelect = { filter = it })
+            if (searched) {
+                Spacer(Modifier.padding(top = 8.dp))
+                SearchKindRow(kind, onSelect = { kind = it })
+            }
             Spacer(Modifier.padding(top = 8.dp))
             ResultsPane(
-                loading = loading,
+                loading = loading || opening,
                 searched = searched,
-                songlists = songlists,
+                kind = kind,
+                supported = appContainer.typedSearch.supports(filter, kind),
+                resultTotal = resultTotal,
                 tracks = tracks,
+                songlists = songlists,
+                albums = albums,
+                artists = artists,
+                mvs = mvs,
+                users = users,
                 hotColumns = hotColumns,
+                focusFirstResult = focusFirstResult,
+                onFirstResultFocused = { focusFirstResult = false },
+                onNoResultFocus = {
+                    focusFirstResult = false
+                    keypadFocusTick++
+                },
+                onLoadMore = { loadMore() },
                 onOpenPlayer = onOpenPlayer,
                 onPickHistory = { kw ->
                     query = kw
@@ -157,18 +370,83 @@ fun SearchScreen(onOpenPlayer: () -> Unit, modifier: Modifier = Modifier) {
                     query = kw
                     runSearch()
                 },
-                onPickSonglist = { info ->
+                onPickSonglist = { openSonglist(it) },
+                onPickAlbum = { album ->
                     scope.launch {
-                        val svc = appContainer.songlists.serviceFor(info.source) ?: return@launch
-                        val detail = runCatching { svc.fetchDetail(info) }.getOrNull()
-                        val ts = detail?.tracks.orEmpty()
-                        if (ts.isNotEmpty()) {
-                            playList(ts, 0); onOpenPlayer()
+                        opening = true
+                        val ts = appContainer.typedSearch.albumTracks(album)
+                        opening = false
+                        if (ts.isEmpty()) {
+                            android.widget.Toast.makeText(context, "这张专辑暂时打不开", android.widget.Toast.LENGTH_SHORT).show()
+                        } else {
+                            detailTitle = album.name
+                            detailSubtitle = album.artist
+                            detailTracks = ts
+                        }
+                    }
+                },
+                onPickArtist = { artist ->
+                    scope.launch {
+                        opening = true
+                        val ts = appContainer.typedSearch.artistTracks(artist)
+                        opening = false
+                        if (ts.isEmpty()) {
+                            android.widget.Toast.makeText(context, "这位歌手暂时没有歌曲", android.widget.Toast.LENGTH_SHORT).show()
+                        } else {
+                            detailTitle = artist.name
+                            detailSubtitle = artist.songCount?.let { "$it 首" }
+                            detailTracks = ts
+                        }
+                    }
+                },
+                onPickMv = { mv ->
+                    scope.launch {
+                        opening = true
+                        val track = appContainer.typedSearch.mvTrack(mv)
+                        val info = runCatching { appContainer.mvResolver.getMvUrl(track) }.getOrNull()
+                        opening = false
+                        if (info?.bestUrl() != null) {
+                            appContainer.playbackController.playMv(info)
+                            onOpenPlayer()
+                        } else {
+                            android.widget.Toast.makeText(context, "暂无可用视频", android.widget.Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                },
+                onPickUser = { user ->
+                    scope.launch {
+                        opening = true
+                        val lists = appContainer.typedSearch.userPlaylists(user)
+                        opening = false
+                        if (lists.isEmpty()) {
+                            android.widget.Toast.makeText(context, "这个用户没有公开歌单", android.widget.Toast.LENGTH_SHORT).show()
+                        } else {
+                            detailTitle = user.name
+                            detailSubtitle = "公开歌单"
+                            detailLists = lists
                         }
                     }
                 },
             )
         }
+    }
+
+    detailTracks?.let { ts ->
+        com.walkman.tv.ui.components.TracksDetailOverlay(
+            title = detailTitle ?: "",
+            subtitle = detailSubtitle,
+            tracks = ts,
+            onBack = { detailTracks = null },
+            onOpenPlayer = onOpenPlayer,
+        )
+    }
+    detailLists?.let { lists ->
+        UserPlaylistOverlay(
+            title = detailTitle ?: "",
+            lists = lists,
+            onBack = { detailLists = null },
+            onPick = { openSonglist(it) },
+        )
     }
 
     if (showQr) {
@@ -254,22 +532,78 @@ private fun PlatformChipRow(filter: SourceID?, onSelect: (SourceID?) -> Unit) {
 }
 
 @Composable
+private fun SearchKindRow(kind: SearchKind, onSelect: (SearchKind) -> Unit) {
+    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        itemsIndexed(SearchKind.entries) { _, item ->
+            TvPill(
+                onClick = { onSelect(item) },
+                selected = kind == item,
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 7.dp),
+            ) {
+                Text(item.label, fontSize = 13.sp)
+            }
+        }
+    }
+}
+
+@Composable
 private fun ResultsPane(
     loading: Boolean,
     searched: Boolean,
-    songlists: List<SonglistInfo>,
+    kind: SearchKind,
+    supported: Boolean,
+    resultTotal: Int,
     tracks: List<Track>,
+    songlists: List<SonglistInfo>,
+    albums: List<SearchAlbum>,
+    artists: List<SearchArtist>,
+    mvs: List<SearchMv>,
+    users: List<SearchUser>,
     hotColumns: List<com.walkman.tv.source.catalog.HotSearchColumn>,
+    focusFirstResult: Boolean = false,
+    onFirstResultFocused: () -> Unit = {},
+    onNoResultFocus: () -> Unit = {},
+    onLoadMore: () -> Unit = {},
     onOpenPlayer: () -> Unit,
     onPickSonglist: (SonglistInfo) -> Unit,
+    onPickAlbum: (SearchAlbum) -> Unit,
+    onPickArtist: (SearchArtist) -> Unit,
+    onPickMv: (SearchMv) -> Unit,
+    onPickUser: (SearchUser) -> Unit,
     onPickHistory: (String) -> Unit = {},
     onPickHot: (String) -> Unit = {},
 ) {
     val history by appContainer.searchHistoryStore.items.collectAsState()
+    val firstCardFocus = remember { FocusRequester() }
+    val resultCount = when (kind) {
+        SearchKind.Song, SearchKind.Lyric -> tracks.size
+        SearchKind.Playlist -> songlists.size
+        SearchKind.Album -> albums.size
+        SearchKind.Artist -> artists.size
+        SearchKind.Mv -> mvs.size
+        SearchKind.User -> users.size
+    }
+    LaunchedEffect(focusFirstResult, loading, searched, kind, resultCount) {
+        if (!focusFirstResult || loading || !searched) return@LaunchedEffect
+        if (kind == SearchKind.Song || kind == SearchKind.Lyric) {
+            if (tracks.isEmpty()) onNoResultFocus()
+            return@LaunchedEffect
+        }
+        if (resultCount == 0) {
+            onNoResultFocus()
+            return@LaunchedEffect
+        }
+        repeat(8) {
+            kotlinx.coroutines.delay(if (it == 0) 80 else 50)
+            if (runCatching { firstCardFocus.requestFocus() }.isSuccess) {
+                onFirstResultFocused()
+                return@LaunchedEffect
+            }
+        }
+    }
     when {
         loading -> LoadingState(Modifier.fillMaxSize())
         !searched -> {
-            // Before searching: recent-search chips (if any) on top, then the 4-column hot lists.
             Column(modifier = Modifier.fillMaxSize().padding(top = 4.dp)) {
                 if (history.isNotEmpty()) {
                     SearchHistoryPane(history = history, onPick = onPickHistory)
@@ -282,37 +616,155 @@ private fun ResultsPane(
                 }
             }
         }
-        songlists.isEmpty() && tracks.isEmpty() ->
-            EmptyHint("没有找到结果", Modifier.fillMaxSize())
+        !supported -> EmptyHint("当前平台没有${kind.label}搜索", Modifier.fillMaxSize())
+        resultCount == 0 -> EmptyHint("没有找到${kind.label}", Modifier.fillMaxSize())
+        kind == SearchKind.Song || kind == SearchKind.Lyric -> Column(modifier = Modifier.fillMaxSize()) {
+            SectionHeader(resultTitle(kind, tracks.size, resultTotal))
+            val nowId = appContainer.playbackController.state.collectAsState().value.currentTrack?.id
+            TrackList(
+                tracks = tracks,
+                modifier = Modifier.fillMaxWidth().weight(1f),
+                nowPlayingId = nowId,
+                initialFocus = focusFirstResult,
+                onInitialFocus = onFirstResultFocused,
+                onReachEnd = onLoadMore,
+                onPlay = { idx -> playList(tracks, idx); onOpenPlayer() },
+            )
+        }
         else -> Column(modifier = Modifier.fillMaxSize()) {
-            if (songlists.isNotEmpty()) {
-                SectionHeader("歌单 (${songlists.size})")
-                val uniqueSonglists = remember(songlists) { songlists.distinctBy { it.id + "_" + it.source.key } }
-                LazyRow(
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    contentPadding = PaddingValues(vertical = 4.dp),
-                ) {
-                    items(uniqueSonglists, key = { it.id + "_" + it.source.key }) { sl ->
-                        Box(modifier = Modifier.width(140.dp)) {
-                            MediaCard(
-                                title = sl.name,
-                                picURL = sl.picURL,
-                                subtitle = sl.playCount?.let { "▶ $it" },
-                                onClick = { onPickSonglist(sl) },
-                            )
-                        }
+            SectionHeader(resultTitle(kind, resultCount, resultTotal))
+            LazyVerticalGrid(
+                columns = GridCells.Fixed(4),
+                modifier = Modifier.fillMaxWidth().weight(1f),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                contentPadding = PaddingValues(vertical = 4.dp),
+            ) {
+                when (kind) {
+                    SearchKind.Playlist -> gridItemsIndexed(songlists, key = { _, sl -> sl.source.key + sl.id }) { index, sl ->
+                        ResultCard(
+                            title = sl.name,
+                            picURL = sl.picURL,
+                            subtitle = listOfNotNull(sl.author.ifBlank { null }, sl.trackCount?.let { "${it}首" }).joinToString(" · "),
+                            focus = index == 0,
+                            firstFocus = firstCardFocus,
+                            last = index == songlists.lastIndex,
+                            onReachEnd = onLoadMore,
+                            onClick = { onPickSonglist(sl) },
+                        )
                     }
+                    SearchKind.Album -> gridItemsIndexed(albums, key = { _, al -> al.source.key + al.id }) { index, al ->
+                        ResultCard(
+                            title = al.name,
+                            picURL = al.picURL,
+                            subtitle = listOfNotNull(al.artist.ifBlank { null }, al.songCount?.let { "${it}首" }).joinToString(" · "),
+                            focus = index == 0,
+                            firstFocus = firstCardFocus,
+                            last = index == albums.lastIndex,
+                            onReachEnd = onLoadMore,
+                            onClick = { onPickAlbum(al) },
+                        )
+                    }
+                    SearchKind.Artist -> gridItemsIndexed(artists, key = { _, ar -> ar.source.key + ar.id }) { index, ar ->
+                        ResultCard(
+                            title = ar.name,
+                            picURL = ar.picURL,
+                            subtitle = listOfNotNull(ar.songCount?.let { "${it}首" }, ar.albumCount?.let { "${it}张专辑" }).joinToString(" · "),
+                            focus = index == 0,
+                            firstFocus = firstCardFocus,
+                            last = index == artists.lastIndex,
+                            onReachEnd = onLoadMore,
+                            onClick = { onPickArtist(ar) },
+                        )
+                    }
+                    SearchKind.Mv -> gridItemsIndexed(mvs, key = { _, mv -> mv.source.key + mv.id }) { index, mv ->
+                        ResultCard(
+                            title = mv.name,
+                            picURL = mv.picURL,
+                            subtitle = mv.artist,
+                            focus = index == 0,
+                            firstFocus = firstCardFocus,
+                            last = index == mvs.lastIndex,
+                            onReachEnd = onLoadMore,
+                            onClick = { onPickMv(mv) },
+                        )
+                    }
+                    SearchKind.User -> gridItemsIndexed(users, key = { _, user -> user.source.key + user.id }) { index, user ->
+                        ResultCard(
+                            title = user.name,
+                            picURL = user.picURL,
+                            subtitle = user.subtitle,
+                            focus = index == 0,
+                            firstFocus = firstCardFocus,
+                            last = index == users.lastIndex,
+                            onReachEnd = onLoadMore,
+                            onClick = { onPickUser(user) },
+                        )
+                    }
+                    else -> Unit
                 }
-                Spacer(Modifier.padding(top = 8.dp))
             }
-            if (tracks.isNotEmpty()) {
-                SectionHeader("歌曲 (${tracks.size})")
-                val nowId = appContainer.playbackController.state.collectAsState().value.currentTrack?.id
-                TrackList(
-                    tracks = tracks,
-                    modifier = Modifier.fillMaxWidth().weight(1f),
-                    nowPlayingId = nowId,
-                    onPlay = { idx -> playList(tracks, idx); onOpenPlayer() },
+        }
+    }
+}
+
+private fun resultTitle(kind: SearchKind, shown: Int, total: Int): String =
+    if (total > shown) "${kind.label} ($shown/$total)" else "${kind.label} ($shown)"
+
+@Composable
+private fun ResultCard(
+    title: String,
+    picURL: String?,
+    subtitle: String?,
+    focus: Boolean,
+    firstFocus: FocusRequester,
+    last: Boolean,
+    onReachEnd: () -> Unit,
+    onClick: () -> Unit,
+) {
+    MediaCard(
+        title = title,
+        picURL = picURL,
+        subtitle = subtitle?.ifBlank { null },
+        modifier = Modifier
+            .then(if (focus) Modifier.focusRequester(firstFocus) else Modifier)
+            .onFocusChanged { if (last && it.isFocused) onReachEnd() },
+        onClick = onClick,
+    )
+}
+
+@Composable
+private fun UserPlaylistOverlay(
+    title: String,
+    lists: List<SonglistInfo>,
+    onBack: () -> Unit,
+    onPick: (SonglistInfo) -> Unit,
+) {
+    androidx.activity.compose.BackHandler { onBack() }
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(AppColors.BgDeep)
+            .padding(top = 8.dp),
+    ) {
+        Text(title, color = AppColors.TextPrimary, fontSize = 20.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text("公开歌单", color = AppColors.TextMuted, fontSize = 13.sp)
+        Spacer(Modifier.padding(top = 8.dp))
+        LazyVerticalGrid(
+            columns = GridCells.Fixed(4),
+            modifier = Modifier.fillMaxWidth().weight(1f),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            gridItemsIndexed(lists, key = { _, sl -> sl.source.key + sl.id }) { index, sl ->
+                val focus = remember { FocusRequester() }
+                LaunchedEffect(index) { if (index == 0) runCatching { focus.requestFocus() } }
+                MediaCard(
+                    title = sl.name,
+                    picURL = sl.picURL,
+                    subtitle = sl.trackCount?.let { "${it}首" },
+                    modifier = if (index == 0) Modifier.focusRequester(focus) else Modifier,
+                    onClick = { onPick(sl) },
                 )
             }
         }

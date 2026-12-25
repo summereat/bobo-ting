@@ -16,6 +16,8 @@ import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import com.walkman.tv.data.store.PlaybackSnapshot
+import com.walkman.tv.data.model.MusicVideoInfo
+import com.walkman.tv.data.model.MvQuality
 import com.walkman.tv.data.model.Quality
 import com.walkman.tv.data.model.Track
 import com.walkman.tv.source.ResolveOrigin
@@ -48,6 +50,9 @@ data class PlaybackState(
     val repeatMode: RepeatMode = RepeatMode.ALL,
     val shuffle: Boolean = false,
     val isMv: Boolean = false,
+    /** MV 可选清晰度（最高在前）与当前档位；非 MV 播放时为空。 */
+    val mvQualities: List<MvQuality> = emptyList(),
+    val mvQualityIndex: Int = 0,
 ) {
     val currentTrack: Track? get() = queue.getOrNull(index)
 }
@@ -611,13 +616,43 @@ class PlaybackController(
         player.setMediaItem(MediaItem.fromUri(url))
         player.prepare()
         player.playWhenReady = true
-        _state.value = _state.value.copy(isMv = true, resolving = false, error = null)
+        _state.value = _state.value.copy(
+            isMv = true, resolving = false, error = null,
+            mvQualities = emptyList(), mvQualityIndex = 0,
+        )
+    }
+
+    /** Play an MV that has multiple quality tiers; the player UI shows a quality selector. */
+    fun playMv(info: MusicVideoInfo) {
+        val qualities = info.qualities.filter { !it.url.isNullOrEmpty() }
+        if (qualities.isEmpty()) {
+            val u = info.url?.takeIf { it.isNotEmpty() } ?: return
+            playMvUrl(u)
+            return
+        }
+        playMvUrl(qualities.first().url!!)
+        _state.value = _state.value.copy(mvQualities = qualities, mvQualityIndex = 0)
+    }
+
+    /** Switch MV清晰度，保持当前进度和播放状态。 */
+    fun switchMvQuality(index: Int) {
+        val s = _state.value
+        if (!s.isMv || index !in s.mvQualities.indices || index == s.mvQualityIndex) return
+        val url = s.mvQualities[index].url ?: return
+        val pos = player.currentPosition
+        val wasPlaying = player.isPlaying
+        resolveJob?.cancel()
+        player.setMediaItem(MediaItem.fromUri(url))
+        player.prepare()
+        player.seekTo(pos)
+        player.playWhenReady = wasPlaying
+        _state.value = s.copy(mvQualityIndex = index)
     }
 
     /** Exit MV and resume the current audio track. */
     fun exitMv() {
         if (!_state.value.isMv) return
-        _state.value = _state.value.copy(isMv = false)
+        _state.value = _state.value.copy(isMv = false, mvQualities = emptyList(), mvQualityIndex = 0)
         playAt(_state.value.index)
     }
 
