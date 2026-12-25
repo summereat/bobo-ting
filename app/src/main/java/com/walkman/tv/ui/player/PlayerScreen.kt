@@ -178,6 +178,11 @@ fun PlayerScreen(
     // MV：不用 PlayerView 自带的控制条（遥控器上没法拖进度），换成自己的进度条。进度条一直持有
     // 焦点，左右键快退 / 快进（长按加速），确认键暂停 / 继续；有按键时显示，空闲 3 秒淡出。
     val mvProgressFocus = remember { FocusRequester() }
+    // 每档一个固定 FocusRequester：档位之间左右移动全部显式连线，不依赖系统焦点搜索
+    // （老系统上搜索会把焦点丢到空处，之后所有按键都失灵）。
+    val mvPillFocusers = remember(state.mvQualities.size) {
+      List(state.mvQualities.size.coerceAtLeast(1)) { FocusRequester() }
+    }
     var mvOverlayTick by remember { mutableStateOf(0) }
     var mvOverlayVisible by remember { mutableStateOf(true) }
     LaunchedEffect(mvOverlayTick) {
@@ -246,9 +251,21 @@ fun PlayerScreen(
         Spacer(Modifier.height(10.dp))
         // MV 清晰度切换：有多档时显示一排可聚焦的档位，选中的高亮。切换保持进度。
         if (state.mvQualities.size > 1) {
+          var focusedQi by remember { mutableStateOf(-1) }
           Row(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
+            // 确认键在行级拦截：tv.material 的 Surface 在部分设备上不消费 DPAD_CENTER，
+            // 确认键会漏到外层被当成“暂停/继续”。焦点在档位上时这里显式处理，只切清晰度。
+            modifier = Modifier.onPreviewKeyEvent { evt ->
+              val isOk = evt.key == Key.DirectionCenter || evt.key == Key.Enter || evt.key == Key.NumPadEnter
+              if (!isOk || focusedQi < 0) return@onPreviewKeyEvent false
+              if (evt.type == KeyEventType.KeyDown) {
+                controller.switchMvQuality(focusedQi)
+                mvOverlayTick++
+              }
+              true
+            },
           ) {
             Text("清晰度", color = AppColors.TextMuted, fontSize = 12.sp)
             state.mvQualities.forEachIndexed { qi, q ->
@@ -258,6 +275,17 @@ fun PlayerScreen(
                   mvOverlayTick++
                 },
                 selected = qi == state.mvQualityIndex,
+                modifier = Modifier
+                  .focusRequester(mvPillFocusers[qi.coerceAtMost(mvPillFocusers.lastIndex)])
+                  .onFocusChanged { if (it.isFocused) focusedQi = qi }
+                  .focusProperties {
+                    left = if (qi > 0) mvPillFocusers[qi - 1] else FocusRequester.Cancel
+                    right = if (qi < state.mvQualities.lastIndex && qi < mvPillFocusers.lastIndex - 1) {
+                      mvPillFocusers[qi + 1]
+                    } else FocusRequester.Cancel
+                    up = FocusRequester.Cancel
+                    down = mvProgressFocus
+                  },
                 contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 10.dp, vertical = 5.dp),
               ) {
                 Text(mvQualityLabel(q.type), fontSize = 12.sp)
@@ -271,6 +299,7 @@ fun PlayerScreen(
           state.durationMs,
           onSeek = { controller.seekTo(it) },
           focusRequester = mvProgressFocus,
+          upFocusRequester = mvPillFocusers.firstOrNull(),
         )
       }
       MvQueueDrawer(
@@ -1221,6 +1250,10 @@ private fun mvQualityLabel(type: String): String = when (type.lowercase()) {
     val n = type.toIntOrNull()
     when {
       n == null -> type.uppercase()
+      // QQ 音乐 MV 档位是 98x4 编码：9834=1080P、9824=720P、9814=480P。
+      n == 9834 -> "1080P"
+      n == 9824 -> "720P"
+      n == 9814 -> "480P"
       n >= 144 -> "${n}P"
       else -> "画质$n"
     }
