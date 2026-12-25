@@ -37,6 +37,7 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.tv.material3.Text
 import com.walkman.tv.data.model.SourceID
 import com.walkman.tv.playback.imports.SonglistImporter
+import com.walkman.tv.source.OtherSourceFinder
 import com.walkman.tv.playback.imports.SonglistRef
 import com.walkman.tv.ui.appContainer
 import com.walkman.tv.ui.theme.AppColors
@@ -64,7 +65,8 @@ fun SonglistImportDialog(onDismiss: () -> Unit) {
     var customName by remember { mutableStateOf("") }
     var manualSource by remember { mutableStateOf<SourceID?>(null) }
     var importing by remember { mutableStateOf(false) }
-    var doneCount by remember { mutableStateOf<Int?>(null) }
+    var progressText by remember { mutableStateOf("正在拉取曲目…") }
+    var doneText by remember { mutableStateOf<String?>(null) }
     var errorText by remember { mutableStateOf<String?>(null) }
     var showQr by remember { mutableStateOf(false) }
     var showNameDialog by remember { mutableStateOf(false) }
@@ -75,7 +77,7 @@ fun SonglistImportDialog(onDismiss: () -> Unit) {
     }
     // Direct expression — recomputed on every recomposition; cheap and avoids snapshot tracking
     // pitfalls (the inputs are plain values, not State, so derivedStateOf wouldn't help).
-    val canImport = !importing && doneCount == null && (
+    val canImport = !importing && doneText == null && (
         parsedRef != null || (pureId != null && manualSource != null)
         )
     // QR-pushed URL replaces whatever's in the field.
@@ -103,7 +105,7 @@ fun SonglistImportDialog(onDismiss: () -> Unit) {
             Text("导入歌单", color = AppColors.TextPrimary, fontSize = 18.sp, fontWeight = FontWeight.Bold)
             Spacer(Modifier.size(4.dp))
             Text(
-                "粘贴酷我 / 酷狗 / QQ 音乐 / 网易云分享的歌单链接，导入后会在「我的列表」里多一个歌单。",
+                "粘贴酷我 / 酷狗 / QQ 音乐 / 网易云分享的歌单链接，导入后会在「我的列表」里多一个歌单。QQ、酷狗、网易云会按歌名自动换成酷我曲目。",
                 color = AppColors.TextSecondary,
                 fontSize = 12.sp,
             )
@@ -200,16 +202,16 @@ fun SonglistImportDialog(onDismiss: () -> Unit) {
             if (importing) {
                 Spacer(Modifier.size(12.dp))
                 Text(
-                    "正在拉取曲目…",
+                    progressText,
                     color = AppColors.AccentGreen,
                     fontSize = 13.sp,
                     fontWeight = FontWeight.SemiBold,
                 )
             }
-            doneCount?.let {
+            doneText?.let {
                 Spacer(Modifier.size(12.dp))
                 Text(
-                    "✓ 导入完成，共 $it 首",
+                    it,
                     color = AppColors.AccentGreen,
                     fontSize = 14.sp,
                     fontWeight = FontWeight.SemiBold,
@@ -237,15 +239,16 @@ fun SonglistImportDialog(onDismiss: () -> Unit) {
                     onClick = { if (!importing) onDismiss() },
                     contentPadding = PaddingValues(horizontal = 18.dp, vertical = 8.dp),
                 ) {
-                    Text(if (doneCount != null) "完成" else "取消", fontSize = 13.sp)
+                    Text(if (doneText != null) "完成" else "取消", fontSize = 13.sp)
                 }
-                if (doneCount == null) {
+                if (doneText == null) {
                     val startImport: () -> Unit = startImport@{
                         if (!canImport) return@startImport
                         val ref = parsedRef ?: pureId?.let { id ->
                             manualSource?.let { s -> SonglistRef(s, id) }
                         } ?: return@startImport
                         importing = true
+                        progressText = "正在拉取曲目…"
                         errorText = null
                         scope.launch {
                             runCatching {
@@ -254,12 +257,19 @@ fun SonglistImportDialog(onDismiss: () -> Unit) {
                                     customName = customName.takeIf { it.isNotBlank() },
                                     songlists = appContainer.songlists,
                                     library = appContainer.libraryStore,
+                                    matcher = OtherSourceFinder(appContainer.catalogs),
+                                    onProgress = { done, total ->
+                                        if (ref.source != SourceID.KW) progressText = "正在匹配酷我音源 $done/$total…"
+                                    },
                                 )
                             }.onSuccess { result ->
-                                doneCount = result.count
+                                doneText = if (ref.source == SourceID.KW) {
+                                    "✓ 导入完成，共 ${result.count} 首"
+                                } else {
+                                    "✓ 导入完成，共 ${result.count} 首，已换成酷我 ${result.kuwoMatched} 首"
+                                }
                                 importing = false
-                                // 900ms grace so user sees the confirmation before dismiss.
-                                delay(900)
+                                delay(1800)
                                 onDismiss()
                             }.onFailure { e ->
                                 errorText = e.localizedMessage ?: e.toString()

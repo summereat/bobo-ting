@@ -35,5 +35,10 @@ data class ResolvedTrack(
 
 /** Implemented by the catalog layer so [OtherSourceFinder] can search other platforms. */
 interface MusicSearcher {
-    suspend fun search(source: SourceID, keyword: String, page: Int = 1): List<Track>
+    suspend fun search(
+        source: SourceID,
+        keyword: String,
+        page: Int = 1,
+        fetchCovers: Boolean = true,
+    ): List<Track>
 }

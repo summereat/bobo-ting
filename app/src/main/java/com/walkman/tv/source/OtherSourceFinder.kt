@@ -29,6 +29,15 @@ class OtherSourceFinder(private val searcher: MusicSearcher) {
         return rank(groups, track, maxIntervalDiff)
     }
 
+    /** Best same-song hit on one platform. Skips cover lookups; used when remapping a whole list. */
+    suspend fun findOnSource(track: Track, source: SourceID, maxIntervalDiff: Int = 5): Track? {
+        if (track.source == source) return track
+        val query = "${track.name} ${track.singer}".trim()
+        if (query.isEmpty()) return null
+        val list = runCatching { searcher.search(source, query, 1, fetchCovers = false) }.getOrDefault(emptyList())
+        return rank(mapOf(source to list), track, maxIntervalDiff).firstOrNull()
+    }
+
     private data class Annotated(
         val track: Track,
         val fName: String,

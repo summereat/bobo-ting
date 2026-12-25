@@ -30,8 +30,16 @@ class Catalogs(private val http: CatalogHttp) : MusicSearcher {
 
     fun serviceFor(source: SourceID): SongCatalog? = services[source]
 
-    override suspend fun search(source: SourceID, keyword: String, page: Int): List<Track> =
-        runCatching { services[source]?.search(keyword, page) ?: emptyList() }.getOrDefault(emptyList())
+    override suspend fun search(
+        source: SourceID,
+        keyword: String,
+        page: Int,
+        fetchCovers: Boolean,
+    ): List<Track> = runCatching {
+        val svc = services[source] ?: return emptyList()
+        if (!fetchCovers && svc is KuwoSearch) svc.search(keyword, page, covers = false)
+        else svc.search(keyword, page)
+    }.getOrDefault(emptyList())
 
     /** Search every platform and interleave results (kw, wy, kg, tx, mg round-robin). */
     suspend fun searchAll(keyword: String, page: Int = 1): List<Track> {
@@ -65,7 +73,10 @@ private class KuwoSearch(private val http: CatalogHttp) : SongCatalog {
     override val source = SourceID.KW
     private val minfoRegex = Regex("""level:(\w+),bitrate:(\d+),format:(\w+),size:([\w.]+)""")
 
-    override suspend fun search(keyword: String, page: Int): List<Track> {
+    override suspend fun search(keyword: String, page: Int): List<Track> = search(keyword, page, covers = true)
+
+    /** [covers] is false for bulk matching: each hit would otherwise fan out into a cover request. */
+    suspend fun search(keyword: String, page: Int, covers: Boolean): List<Track> {
         val enc = urlEncode(keyword)
         val url = "http://search.kuwo.cn/r.s?client=kt&all=$enc&pn=${page - 1}&rn=30&uid=794762570" +
             "&ver=kwplayer_ar_9.2.2.1&vipver=1&show_copyright_off=1&newver=1&ft=music&cluster=0" +
@@ -75,7 +86,7 @@ private class KuwoSearch(private val http: CatalogHttp) : SongCatalog {
         val tracks = (0 until abslist.length()).mapNotNull { build(abslist.optJSONObject(it)) }
         // Kuwo's search response doesn't carry cover URLs — fetch them in parallel via the same
         // artistpicserver endpoint Boards already uses, so the search row has a thumbnail.
-        return fillKuwoCovers(http, tracks)
+        return if (covers) fillKuwoCovers(http, tracks) else tracks
     }
 
     private fun build(d: JSONObject?): Track? {

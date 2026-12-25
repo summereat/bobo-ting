@@ -69,7 +69,29 @@ class SourceManager(
     /** Resolve a play URL — mirrors `resolveMusicURL`. */
     suspend fun resolveMusicURL(track: Track, quality: Quality? = null): ResolvedTrack {
         val preferred = quality ?: Quality.K320
+        // Keep built-in last for the original track: Kuwo's anonymous endpoint can return a
+        // DRM placeholder as a "successful" URL, and trying other sources first still gives
+        // a real file when a match exists.
+        resolveOnOwnSource(track, preferred, allowBuiltIn = false)?.let { return it }
+        tryOtherSources(track, preferred)?.let { return it }
+        resolveBuiltIn(track, preferred)?.let { return it }
 
+        if (scriptFor(track.source, "musicUrl") == null) {
+            throw SourceException("没有脚本提供 ${track.source.displayName} 源，请到设置 → 自定义音源 导入脚本")
+        }
+        throw SourceException("这首 ${track.source.displayName} 歌曲无法获取播放地址，换一首或换个能用的脚本")
+    }
+
+    /**
+     * Resolve [track] on its own platform: Bodian for Kuwo, then user scripts, then the
+     * built-in kw/wy fallback. Cross-source matching is intentionally left out so a
+     * matched alternative cannot start another search.
+     */
+    private suspend fun resolveOnOwnSource(
+        track: Track,
+        preferred: Quality,
+        allowBuiltIn: Boolean = true,
+    ): ResolvedTrack? {
         // Bodian member priority: Kuwo rid == Bodian musicId, so when the user has signed in
         // with their Bodian account, resolve KW tracks via the member session first (gives
         // VIP / FLAC that Kuwo's anonymous direct endpoint only answers with DRM placeholders).
@@ -106,35 +128,35 @@ class SourceManager(
             }
         }
 
-        tryOtherSources(track, preferred)?.let { return it }
+        if (allowBuiltIn) resolveBuiltIn(track, preferred)?.let { return it }
+        return null
+    }
 
-        if (fallbackEnabled) {
-            val qForFallback = if (track.qualities.contains(preferred)) preferred else (track.qualities.firstOrNull() ?: Quality.K128)
-            runCatching { builtIn.resolve(track, qForFallback) }.getOrNull()?.let { res ->
-                return ResolvedTrack(res.url, ResolveOrigin.DirectFallback, qForFallback, res.warning)
-            }
+    private suspend fun resolveBuiltIn(track: Track, preferred: Quality): ResolvedTrack? {
+        if (!fallbackEnabled) return null
+        val qForFallback = if (track.qualities.contains(preferred)) preferred else (track.qualities.firstOrNull() ?: Quality.K128)
+        return runCatching { builtIn.resolve(track, qForFallback) }.getOrNull()?.let { res ->
+            ResolvedTrack(res.url, ResolveOrigin.DirectFallback, qForFallback, res.warning)
         }
-
-        if (scriptFor(track.source, "musicUrl") == null) {
-            throw SourceException("没有脚本提供 ${track.source.displayName} 源，请到设置 → 自定义音源 导入脚本")
-        }
-        throw SourceException("这首 ${track.source.displayName} 歌曲无法获取播放地址，换一首或换个能用的脚本")
     }
 
     private suspend fun tryOtherSources(track: Track, preferred: Quality): ResolvedTrack? {
         val alternatives = otherSourceFinder.findMatches(track)
+            .sortedBy { alt ->
+                when (alt.source) {
+                    SourceID.KW -> 0
+                    SourceID.WY -> 1
+                    else -> 2
+                }
+            }
         if (alternatives.isEmpty()) return null
         for (alt in alternatives.take(5)) {
-            val altLS = scriptFor(alt.source, "musicUrl") ?: continue
-            val q = pickPlayQuality(
-                preferred,
-                alt.qualities.toSet(),
-                altLS.capabilities.sources[alt.source]?.qualities?.toSet() ?: emptySet(),
-            )
-            runCatching { resolveViaScript(alt, q, altLS) }.getOrNull()?.let { url ->
-                val warn = "原 ${track.source.displayName} 源无法获取播放地址，已换到 ${alt.source.displayName}"
-                return ResolvedTrack(url, ResolveOrigin.OtherSource(alt.source), q, warn)
-            }
+            // Use the same Kuwo / script / built-in path as a native track. QQ and Kugou
+            // imports have no built-in resolver, and this app's Kuwo playback does not
+            // depend on a user script, so requiring a script here left those lists silent.
+            val resolved = resolveOnOwnSource(alt, preferred) ?: continue
+            val warn = "原 ${track.source.displayName} 源无法获取播放地址，已换到 ${alt.source.displayName}"
+            return ResolvedTrack(resolved.url, ResolveOrigin.OtherSource(alt.source), resolved.quality, resolved.warning ?: warn)
         }
         return null
     }

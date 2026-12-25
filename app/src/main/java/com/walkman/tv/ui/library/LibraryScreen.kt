@@ -483,6 +483,7 @@ private fun PlaylistDetailPane(
                                     playlist = playlist,
                                     songlists = appContainer.songlists,
                                     library = appContainer.libraryStore,
+                                    matcher = com.walkman.tv.source.OtherSourceFinder(appContainer.catalogs),
                                     scope = appContainer.appScope,
                                 ) { msg ->
                                     android.widget.Toast.makeText(appContext, msg, android.widget.Toast.LENGTH_SHORT).show()
