@@ -279,10 +279,8 @@ fun PlayerScreen(
                   .focusRequester(mvPillFocusers[qi.coerceAtMost(mvPillFocusers.lastIndex)])
                   .onFocusChanged { if (it.isFocused) focusedQi = qi }
                   .focusProperties {
-                    left = if (qi > 0) mvPillFocusers[qi - 1] else FocusRequester.Cancel
-                    right = if (qi < state.mvQualities.lastIndex && qi < mvPillFocusers.lastIndex - 1) {
-                      mvPillFocusers[qi + 1]
-                    } else FocusRequester.Cancel
+                    left = mvPillFocusers.getOrNull(qi - 1) ?: FocusRequester.Cancel
+                    right = mvPillFocusers.getOrNull(qi + 1) ?: FocusRequester.Cancel
                     up = FocusRequester.Cancel
                     down = mvProgressFocus
                   },
